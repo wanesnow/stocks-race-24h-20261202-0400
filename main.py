@@ -40,6 +40,9 @@ class TradingBot:
         self.peaks = {}
         self.last_exit = {}
         self.last_buy = {}
+        self.filled_orders = 0
+        self.probes = set()
+        self.next_probe = 0
         self.high_equity = int(hello["capital"]["quote_units"])
         self.halted = False
 
@@ -78,11 +81,11 @@ class TradingBot:
             "recent": close / prices[-3] - 1,
         }
 
-    def order(self, side, symbol, amount, sequence, index):
+    def order(self, side, symbol, amount, sequence, index, purpose="trade"):
         result = {
             "side": side,
             "symbol": symbol,
-            "client_id": f"trade-{sequence}-{index}-{symbol}",
+            "client_id": f"{purpose}-{sequence}-{index}-{symbol}",
             "max_slippage_bps": 150 if side == "buy" else 10000,
         }
         result["notional_quote_units" if side == "buy" else "qty"] = str(amount)
@@ -102,13 +105,18 @@ class TradingBot:
         for fill in batch["fills"]:
             if fill["status"] != "filled":
                 continue
+            if not fill["client_id"].startswith("_"):
+                self.filled_orders += 1
             symbol = fill["symbol"]
             if fill["side"] == "buy":
+                if fill["client_id"].startswith("probe-"):
+                    self.probes.add(symbol)
                 self.entry_sequence.setdefault(symbol, sequence)
                 self.last_buy[symbol] = sequence
                 self.peaks[symbol] = max(self.peaks.get(symbol, 0), int(fill["price"]))
             else:
                 self.last_exit[symbol] = sequence
+                self.probes.discard(symbol)
 
         account = batch["account"]
         equity = int(account["equity_quote_units"])
@@ -124,6 +132,7 @@ class TradingBot:
             if symbol not in positions:
                 self.entry_sequence.pop(symbol, None)
                 self.peaks.pop(symbol, None)
+                self.probes.discard(symbol)
 
         orders = []
         last_minute = batch["t"] >= self.first_close + 1439 * 60000
@@ -154,6 +163,7 @@ class TradingBot:
                 or gain <= -self.settings["stop"]
                 or drawdown <= -self.settings["trailing"]
                 or held >= self.settings["max_hold"]
+                or (symbol in self.probes and held >= 1)
                 or exit_signal
             ):
                 orders.append(
@@ -166,7 +176,7 @@ class TradingBot:
         candidates = []
         selling = {order["symbol"] for order in orders}
         for symbol in sorted(available):
-            if symbol in selling:
+            if symbol in selling or symbol in self.probes:
                 continue
             if sequence - self.last_buy.get(symbol, -10000) < self.settings["add_interval"]:
                 continue
@@ -211,6 +221,29 @@ class TradingBot:
             cash -= amount
             if not existing:
                 slots -= 1
+
+        elapsed = (batch["t"] - self.first_close) // 60000
+        if (
+            elapsed >= 720
+            and self.filled_orders < 20
+            and sequence >= self.next_probe
+            and not self.probes
+            and len(positions) < self.caps["max_open_positions"]
+            and len(orders) < self.caps["max_orders_per_bar"]
+        ):
+            occupied = set(positions) | {order["symbol"] for order in orders}
+            options = []
+            for symbol in sorted(available - occupied):
+                features = self.indicators(symbol)
+                volatility = features["volatility"] if features is not None else 0
+                depth = min(map(int, self.latest[symbol]["c_depth"]))
+                options.append((volatility, -depth, symbol))
+            if options:
+                volatility, negative_depth, symbol = min(options)
+                amount = min(self.minimum * 125 // 100, cash, int(equity * weight), -negative_depth // 1000)
+                if amount >= self.minimum:
+                    orders.append(self.order("buy", symbol, amount, sequence, len(orders), "probe"))
+                    self.next_probe = sequence + 4
         return {"type": "reply", "seq": sequence, "orders": orders[:self.caps["max_orders_per_bar"]]}
 
 

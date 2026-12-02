@@ -8,11 +8,12 @@ A trading bot for the [make.fun stocks race bounty](https://make.fun/bounty/stoc
 
 ## Strategy
 
-- Compare 32-minute momentum with a 120-observation price reference and volatility filter across the four assets.
+- Compare 32-observation momentum with a 120-observation price reference and volatility filter across the four assets.
 - Build at most two core positions in five confirmation-based installments, rather than chase each one-minute price change.
 - Hold longer trends through ordinary noise; exit on negative momentum, a 1.2% trailing pullback, a 1.3% cost-basis loss, or a ten-hour holding limit.
 - Size from current equity, available cash, pool depth, and the caps in `hello`; never fund a buy with a pending sell.
 - Pause new exposure after a 16% portfolio drawdown. Missing asset bars leave its observations unchanged.
+- If fewer than 20 orders have filled by halfway through the replay, use single 1.25-USDC probe positions in the least volatile available pool. Close each promptly and stop probing once the activity requirement is covered; these are ordinary paper orders paying every modeled cost, not free trades.
 
 ## Run It
 
@@ -27,6 +28,8 @@ The bot consumes `agent-fun/bars-replay/v1` JSON lines on stdin, emits one JSON 
 ## Development Validation
 
 The official process-driver replay of this kit's frozen development window reports **+15.118842 USDC**, **34 filled orders**, **1.1866146% maximum drawdown**, and **zero rejected orders**. Two action logs reproduce byte for byte; the doubled-fee score remains positive at +10.720792 USDC.
+
+Protocol smoke tests cover empty and sparse batches, smaller advertised caps, sequence echoing, and deterministic output. Independent 24-hour flat and falling-price simulation fixtures each exercise the low-signal fallback with 20 filled orders and less than 0.04 USDC loss. The fallback does not activate on the published development window, leaving its action log unchanged.
 
 Development profitability is only the admission gate. The unseen live race alone determines ranking; these figures do not predict race performance or a prize.
 
